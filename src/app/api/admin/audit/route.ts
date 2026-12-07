@@ -3,65 +3,22 @@ import { db } from "@/lib/db";
 import { auditLogs } from "@/lib/db/schema";
 import { sql, eq, and, gte, lte, or, ilike, desc } from "drizzle-orm";
 import { getAdminUser, unauthorizedResponse } from "@/app/api/admin/middleware";
+import { beforeLogCursor, csvDateLabel, csvRow, logCsvResponse, LOG_CSV_BATCH_SIZE } from "@/lib/utils/log-csv";
 
-function escapeCsvValue(value: unknown): string {
-  const text = value == null ? "" : String(value);
-  // Guard against formula injection, including values with leading whitespace
-  // (e.g. "  =1+1") that spreadsheet apps still evaluate.
-  const protectedText = /^[=+\-@]/.test(text.trimStart()) ? `'${text}` : text;
-  return `"${protectedText.replace(/"/g, '""')}"`;
-}
-
-type AuditRow = {
-  id: string;
-  createdAt: Date | null;
-  adminEmail: string | null;
-  action: string;
-  resourceType: string | null;
-  resourceId: string | null;
-  resourceLabel: string | null;
-  status: string;
-  changes: unknown;
-  metadata: unknown;
-  clientIp: string | null;
-  userAgent: string | null;
-};
-
-function toCsv(rows: AuditRow[]): string {
-  const header = [
-    "id",
-    "time",
-    "admin",
-    "action",
-    "resource_type",
-    "resource_id",
-    "resource_label",
-    "status",
-    "changes",
-    "metadata",
-    "client_ip",
-    "user_agent",
-  ];
-  const body = rows.map((r) =>
-    [
-      r.id,
-      r.createdAt ? r.createdAt.toISOString() : "",
-      r.adminEmail ?? "",
-      r.action,
-      r.resourceType ?? "",
-      r.resourceId ?? "",
-      r.resourceLabel ?? "",
-      r.status,
-      r.changes != null ? JSON.stringify(r.changes) : "",
-      r.metadata != null ? JSON.stringify(r.metadata) : "",
-      r.clientIp ?? "",
-      r.userAgent ?? "",
-    ]
-      .map(escapeCsvValue)
-      .join(",")
-  );
-  return [header.join(","), ...body].join("\n");
-}
+const CSV_HEADER = [
+  "id",
+  "time",
+  "admin",
+  "action",
+  "resource_type",
+  "resource_id",
+  "resource_label",
+  "status",
+  "changes",
+  "metadata",
+  "client_ip",
+  "user_agent",
+].join(",");
 
 export async function GET(req: NextRequest) {
   const admin = await getAdminUser(req);
@@ -127,22 +84,29 @@ export async function GET(req: NextRequest) {
   };
 
   if (format === "csv") {
-    const rows = await db
-      .select(columns)
-      .from(auditLogs)
-      .where(whereClause)
-      .orderBy(desc(auditLogs.createdAt));
-
-    const csv = toCsv(rows as AuditRow[]);
-    // Only allow a strict YYYY-MM-DD in the filename to avoid header injection.
-    const safeLabel = (s: string | null) =>
-      s && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : "all";
-    const filename = `audit-logs-${safeLabel(startDate)}-${safeLabel(endDate)}.csv`;
-    return new Response(csv, {
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": `attachment; filename="${filename}"`,
-      },
+    return logCsvResponse({
+      filename: `audit-logs-${csvDateLabel(startDate)}-${csvDateLabel(endDate)}.csv`,
+      header: CSV_HEADER,
+      loadBatch: async (cursor) => db
+        .select({ ...columns, cursorTime: sql<string | null>`${auditLogs.createdAt}::text` })
+        .from(auditLogs)
+        .where(and(whereClause, beforeLogCursor(auditLogs.createdAt, auditLogs.id, cursor)))
+        .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+        .limit(LOG_CSV_BATCH_SIZE),
+      formatRow: (log) => csvRow([
+        log.id,
+        log.createdAt?.toISOString(),
+        log.adminEmail,
+        log.action,
+        log.resourceType,
+        log.resourceId,
+        log.resourceLabel,
+        log.status,
+        log.changes == null ? "" : JSON.stringify(log.changes),
+        log.metadata == null ? "" : JSON.stringify(log.metadata),
+        log.clientIp,
+        log.userAgent,
+      ]),
     });
   }
 

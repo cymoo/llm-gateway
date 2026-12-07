@@ -173,21 +173,8 @@ export default function AuditPage() {
     fetchLogs();
   }, [fetchLogs]);
 
-  const exportCsv = async () => {
-    const params = buildParams();
-    params.set("format", "csv");
-    const res = await fetch(`/api/admin/audit?${params}`);
-    if (!res.ok) return;
-    const blob = await res.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = `audit-logs-${startDate || "all"}-${endDate || "all"}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(objectUrl);
-  };
+  const csvParams = buildParams();
+  csvParams.set("format", "csv");
 
   const totalPages = Math.ceil(total / PAGE_LIMIT);
 
@@ -298,9 +285,11 @@ export default function AuditPage() {
       </Card>
 
       <div className="flex justify-end">
-        <Button variant="outline" size="sm" onClick={exportCsv}>
-          <Download className="h-4 w-4 mr-2" />
-          {t("audit.exportCsv")}
+        <Button variant="outline" size="sm" asChild>
+          <a href={`/api/admin/audit?${csvParams}`} download>
+            <Download className="h-4 w-4 mr-2" />
+            {t("audit.exportCsv")}
+          </a>
         </Button>
       </div>
 
