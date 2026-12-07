@@ -7,8 +7,12 @@ const {
   mockLeftJoin,
   mockWhere,
   mockOrderBy,
+  mockLimit,
+  mockOffset,
 } = vi.hoisted(() => {
-  const orderBy = vi.fn();
+  const offset = vi.fn();
+  const limit = vi.fn();
+  const orderBy = vi.fn(() => ({ limit }));
   const where = vi.fn<(condition: unknown) => { orderBy: typeof orderBy }>(() => ({ orderBy }));
   const leftJoin = vi.fn(() => ({ leftJoin, where }));
   const from = vi.fn(() => ({ leftJoin }));
@@ -21,6 +25,8 @@ const {
     mockLeftJoin: leftJoin,
     mockWhere: where,
     mockOrderBy: orderBy,
+    mockLimit: limit,
+    mockOffset: offset,
   };
 });
 
@@ -36,14 +42,16 @@ vi.mock("@/lib/db", () => ({
 }));
 
 import { GET } from "./route";
+import { LOG_CSV_BATCH_SIZE } from "@/lib/utils/log-csv";
 
 describe("GET /api/admin/usage/logs?format=csv", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetAdminUser.mockResolvedValue({ userId: "admin-1" });
-    mockOrderBy.mockResolvedValue([
+    mockLimit.mockResolvedValue([
       {
         id: "log-1",
+        cursorTime: "2026-01-02 03:04:05+00",
         userName: "=sum(1,2)",
         modelAlias: "gpt-4.1",
         requestType: "chat.completions",
@@ -81,6 +89,41 @@ describe("GET /api/admin/usage/logs?format=csv", () => {
     expect(mockLeftJoin).toHaveBeenCalledTimes(2);
     expect(mockWhere).toHaveBeenCalledTimes(1);
     expect(mockOrderBy).toHaveBeenCalledTimes(1);
+    expect(mockLimit).toHaveBeenCalledWith(LOG_CSV_BATCH_SIZE);
+    expect(res.headers.get("x-accel-buffering")).toBe("no");
+  });
+
+  it("loads the next batch only as the download is consumed", async () => {
+    mockLimit.mockResolvedValueOnce(Array.from({ length: LOG_CSV_BATCH_SIZE }, (_, i) => ({
+      id: `first-batch-${i}`,
+      cursorTime: "2026-01-02 03:04:05.010001+00",
+    })));
+    const res = await GET({ url: "http://localhost/api/admin/usage/logs?format=csv" } as never);
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+
+    expect(decoder.decode((await reader.read()).value)).toMatch(/^id,time,/);
+    expect(decoder.decode((await reader.read()).value)).toContain(`"first-batch-${LOG_CSV_BATCH_SIZE - 1}"`);
+    expect(mockLimit).toHaveBeenCalledTimes(1);
+
+    expect(decoder.decode((await reader.read()).value)).toContain('"log-1"');
+    expect(mockLimit).toHaveBeenCalledTimes(2);
+    expect(await reader.read()).toEqual({ value: undefined, done: true });
+  });
+
+  it("does not query more rows after the download is cancelled", async () => {
+    mockLimit.mockResolvedValueOnce(Array.from({ length: LOG_CSV_BATCH_SIZE }, (_, i) => ({
+      id: `log-${i}`,
+      cursorTime: null,
+    })));
+    const res = await GET({ url: "http://localhost/api/admin/usage/logs?format=csv" } as never);
+    const reader = res.body!.getReader();
+
+    await reader.read();
+    await reader.read();
+    await reader.cancel();
+
+    expect(mockLimit).toHaveBeenCalledTimes(1);
   });
 
   it("applies ip filter when provided", async () => {
@@ -114,4 +157,17 @@ describe("GET /api/admin/usage/logs?format=csv", () => {
     expect(await res.json()).toEqual({ error: "Invalid backendId" });
     expect(mockSelect).not.toHaveBeenCalled();
   });
+});
+
+it("caps the JSON usage-log page size", async () => {
+  mockGetAdminUser.mockResolvedValue({ userId: "admin-1" });
+  mockFrom.mockReturnValueOnce({ where: vi.fn().mockResolvedValue([{ count: 0 }]) } as never);
+  mockLimit.mockReturnValueOnce({ offset: mockOffset });
+  mockOffset.mockResolvedValueOnce([]);
+
+  const res = await GET({ url: "http://localhost/api/admin/usage/logs?page=2&limit=10000" } as never);
+
+  expect(mockLimit).toHaveBeenLastCalledWith(500);
+  expect(mockOffset).toHaveBeenCalledWith(500);
+  expect(await res.json()).toEqual({ data: [], total: 0, page: 2, limit: 500 });
 });

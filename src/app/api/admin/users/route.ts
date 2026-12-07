@@ -11,10 +11,12 @@ export async function GET(req: NextRequest) {
   if (!admin) return unauthorizedResponse();
 
   const { searchParams } = new URL(req.url);
-  const page = parseInt(searchParams.get("page") || "1");
-  const limit = parseInt(searchParams.get("limit") || "20");
+  const pageRaw = parseInt(searchParams.get("page") || "1", 10);
+  const limitRaw = parseInt(searchParams.get("limit") || "20", 10);
+  const page = Number.isSafeInteger(pageRaw) && pageRaw > 0 ? pageRaw : 1;
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 1000) : 20;
   const search = searchParams.get("search") || "";
-  const offset = (page - 1) * limit;
+  const offset = Math.min((page - 1) * limit, Number.MAX_SAFE_INTEGER);
 
   const conditions = search
     ? or(

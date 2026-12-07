@@ -170,30 +170,11 @@ function UsageContent() {
     return `/admin/usage/model/${modelId}?${qs}`;
   };
 
-  const exportLogsCsv = async () => {
-    const { startDate, endDate } = dateRange;
-    const qs = new URLSearchParams({
-      startDate,
-      endDate,
-      format: "csv",
-    });
-    if (userFilter) qs.set("userId", userFilter);
-    if (modelFilter) qs.set("modelId", modelFilter);
-    if (backendFilter) qs.set("backendId", backendFilter);
-    if (ipFilter.trim()) qs.set("ip", ipFilter.trim());
-    const res = await fetch(`/api/admin/usage/logs?${qs}`);
-    if (!res.ok) return;
-
-    const blob = await res.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = objectUrl;
-    link.download = `usage-logs-${startDate || "all"}-${endDate || "all"}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(objectUrl);
-  };
+  const csvParams = new URLSearchParams({ ...dateRange, format: "csv" });
+  if (userFilter) csvParams.set("userId", userFilter);
+  if (modelFilter) csvParams.set("modelId", modelFilter);
+  if (backendFilter) csvParams.set("backendId", backendFilter);
+  if (ipFilter.trim()) csvParams.set("ip", ipFilter.trim());
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -531,9 +512,11 @@ function UsageContent() {
             </CardContent>
           </Card>
           <div className="flex justify-end">
-            <Button variant="outline" size="sm" onClick={exportLogsCsv}>
-              <Download className="h-4 w-4 mr-2" />
-              {t("usage.exportCsv")}
+            <Button variant="outline" size="sm" asChild>
+              <a href={`/api/admin/usage/logs?${csvParams}`} download>
+                <Download className="h-4 w-4 mr-2" />
+                {t("usage.exportCsv")}
+              </a>
             </Button>
           </div>
           <div className="rounded-xl border">
